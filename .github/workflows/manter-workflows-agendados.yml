@@ -1,0 +1,77 @@
+name: Manter workflows agendados ativos
+
+# Repositorio publico: o GitHub desativa workflows com agenda depois de 60
+# dias sem atividade de uma pessoa com permissao de escrita. A propria
+# execucao agendada nao conta como atividade. Um commit feito com o
+# GITHUB_TOKEN tambem nao: o evento fica no nome de github-actions[bot],
+# que o GitHub nao trata como essa atividade. A acao mais usada para
+# empurrar commits vazios com esse token (gautamkrishnar/keepalive-workflow)
+# foi bloqueada pelo GitHub em abril de 2025, com termos de uso como motivo.
+#
+# O que reinicia o contador e chamar a API de enable, mesmo com o workflow
+# ja ativo. O GITHUB_TOKEN com a permissao actions: write pode fazer essa
+# chamada: ele e um installation token do GitHub App do Actions, e a API
+# aceita esse token com a permissao Actions (write). Nao precisa de secret
+# nem de permissao para alterar codigo.
+#
+# Este arquivo nao muda a sincronizacao, os secrets nem a agenda dela.
+# So impede que a agenda da sincronizacao, e a desta manutencao, seja
+# desligada por inatividade. Um workflow desativado manualmente fica como esta.
+
+on:
+  workflow_dispatch:
+
+  schedule:
+    # 09:23 UTC nos dias 1 e 15. Fora do minuto 0, horario em que o GitHub
+    # mais atrasa ou descarta agendamentos. Duas vezes por mes: se uma
+    # execucao cair, a seguinte ainda fica dentro da janela de 60 dias.
+    - cron: "23 9 1,15 * *"
+
+permissions:
+  actions: write
+
+concurrency:
+  group: manter-workflows-agendados
+  cancel-in-progress: false
+
+jobs:
+  manter-ativos:
+    name: Reativar workflows agendados
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Reativar agendas antes do limite de 60 dias
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          enable_unless_manual() {
+            file="$1"
+            state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${file}" --jq .state)"
+
+            case "$state" in
+              disabled_manually)
+                echo "::warning::${file} foi desativado manualmente. Nao vou ligar de novo."
+                return 0
+                ;;
+              active|disabled_inactivity)
+                echo "Reativando ${file} (estado atual: ${state})."
+                gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${file}/enable" >/dev/null
+                now="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${file}" --jq .state)"
+                if [ "$now" != "active" ]; then
+                  echo "::error::${file} ficou em '${now}' depois do enable."
+                  return 1
+                fi
+                echo "${file} esta ativo."
+                ;;
+              *)
+                echo "::error::Estado inesperado de ${file}: ${state}"
+                return 1
+                ;;
+            esac
+          }
+
+          enable_unless_manual "sincronizar-second-brain-automatico.yml"
+          enable_unless_manual "manter-workflows-agendados.yml"
